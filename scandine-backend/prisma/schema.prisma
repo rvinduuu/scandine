@@ -1,0 +1,256 @@
+// ScanDine — Phase 1 Database Schema
+// Multi-tenant model: every tenant-scoped table carries a restaurantId.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Platform-level (super admin) — not tenant-scoped
+// ---------------------------------------------------------------------------
+
+enum PlatformAdminRole {
+  SUPER_ADMIN
+  SUPPORT
+}
+
+model PlatformAdmin {
+  id           String            @id @default(uuid())
+  name         String
+  email        String            @unique
+  passwordHash String
+  role         PlatformAdminRole @default(SUPPORT)
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  @@map("platform_admins")
+}
+
+// ---------------------------------------------------------------------------
+// Subscription plans (Basic / Professional / Premium) — not tenant-scoped
+// ---------------------------------------------------------------------------
+
+enum BillingCycle {
+  MONTHLY
+  ANNUAL
+}
+
+model SubscriptionPlan {
+  id            String         @id @default(uuid())
+  name          String         @unique // "Basic", "Professional", "Premium"
+  priceCents    Int
+  billingCycle  BillingCycle   @default(MONTHLY)
+  itemLimit     Int? // null = unlimited
+  tableLimit    Int? // null = unlimited
+  staffLimit    Int? // null = unlimited
+  featuresJson  Json           @default("{}")
+  isActive      Boolean        @default(true)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  subscriptions Subscription[]
+
+  @@map("subscription_plans")
+}
+
+// ---------------------------------------------------------------------------
+// Restaurant (tenant) — the root of every tenant-scoped relationship
+// ---------------------------------------------------------------------------
+
+enum RestaurantStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+}
+
+model Restaurant {
+  id          String           @id @default(uuid())
+  name        String
+  slug        String           @unique
+  logoUrl     String?
+  brandColor  String?
+  status      RestaurantStatus @default(PENDING)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  users         User[]
+  categories    Category[]
+  menuItems     MenuItem[]
+  tables        RestaurantTable[]
+  orders        Order[]
+  subscriptions Subscription[]
+
+  @@map("restaurants")
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+}
+
+model Subscription {
+  id                 String             @id @default(uuid())
+  restaurant          Restaurant         @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  restaurantId        String
+  plan                SubscriptionPlan   @relation(fields: [planId], references: [id])
+  planId              String
+  status              SubscriptionStatus @default(TRIALING)
+  startDate           DateTime           @default(now())
+  renewalDate         DateTime?
+  paymentProviderRef  String?
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  @@index([restaurantId])
+  @@map("subscriptions")
+}
+
+// ---------------------------------------------------------------------------
+// Restaurant-side dashboard users (owner / manager / staff)
+// ---------------------------------------------------------------------------
+
+enum UserRole {
+  OWNER
+  MANAGER
+  STAFF
+}
+
+model User {
+  id           String     @id @default(uuid())
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  restaurantId String
+  name         String
+  email        String
+  passwordHash String
+  role         UserRole   @default(STAFF)
+  isActive     Boolean    @default(true)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  // A given email only needs to be unique within a restaurant tenant,
+  // since two different restaurants may have staff sharing a personal email.
+  @@unique([restaurantId, email])
+  @@index([restaurantId])
+  @@map("users")
+}
+
+// ---------------------------------------------------------------------------
+// Menu structure
+// ---------------------------------------------------------------------------
+
+model Category {
+  id           String     @id @default(uuid())
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  restaurantId String
+  name         String
+  sortOrder    Int        @default(0)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  menuItems MenuItem[]
+
+  @@index([restaurantId])
+  @@map("categories")
+}
+
+model MenuItem {
+  id           String     @id @default(uuid())
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  restaurantId String
+  category     Category   @relation(fields: [categoryId], references: [id])
+  categoryId   String
+  name         String
+  description  String?
+  priceCents   Int
+  imageUrl     String?
+  isAvailable  Boolean    @default(true)
+  tags         String[]   @default([])
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  orderItems OrderItem[]
+
+  @@index([restaurantId])
+  @@map("menu_items")
+}
+
+// ---------------------------------------------------------------------------
+// Tables & QR codes
+// ---------------------------------------------------------------------------
+
+model RestaurantTable {
+  id           String     @id @default(uuid())
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  restaurantId String
+  label        String // e.g. "Table 5"
+  qrToken      String     @unique @default(uuid())
+  qrImageUrl   String?
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  orders Order[]
+
+  @@index([restaurantId])
+  @@map("restaurant_tables")
+}
+
+// ---------------------------------------------------------------------------
+// Orders
+// ---------------------------------------------------------------------------
+
+enum OrderStatus {
+  RECEIVED
+  ACCEPTED
+  PREPARING
+  READY
+  COMPLETED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  NOT_REQUIRED
+}
+
+model Order {
+  id             String        @id @default(uuid())
+  restaurant     Restaurant    @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  restaurantId   String
+  table          RestaurantTable @relation(fields: [tableId], references: [id])
+  tableId        String
+  status         OrderStatus   @default(RECEIVED)
+  subtotalCents  Int
+  totalCents     Int
+  paymentStatus  PaymentStatus @default(NOT_REQUIRED)
+  cancelReason   String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  items OrderItem[]
+
+  @@index([restaurantId])
+  @@index([tableId])
+  @@map("orders")
+}
+
+model OrderItem {
+  id                 String   @id @default(uuid())
+  order              Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId            String
+  menuItem           MenuItem @relation(fields: [menuItemId], references: [id])
+  menuItemId         String
+  quantity           Int
+  unitPriceCents     Int
+  specialInstructions String?
+
+  @@index([orderId])
+  @@map("order_items")
+}
